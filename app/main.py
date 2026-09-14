@@ -86,7 +86,7 @@ def score_valuation(info):
 
     dy = info.get("dividendYield")
     if dy is not None:
-        dy_pct = round(dy * 100, 2) if dy < 1 else round(dy, 2)
+        dy_pct = round(dy, 2)
         s = min(30, max(0, int(dy_pct * 8)))
         breakdown["dividend_yield"] = {"value": dy_pct, "score": s}; total += s
     else: breakdown["dividend_yield"] = {"value": "N/A", "score": 0}

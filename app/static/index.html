@@ -465,7 +465,9 @@
         const allMetrics = { ...data.quality.breakdown, ...data.valuation.breakdown };
         const labels = { roe: 'ROE', profit_margin: 'Profit Margin', debt_to_equity: 'Debt/Equity', revenue_growth: 'Rev Growth', pe_ratio: 'P/E', pb_ratio: 'P/B', dividend_yield: 'Div Yield' };
         for (let key in allMetrics) {
-          grid.innerHTML += `<div class="metric"><span class="label">${labels[key] || key}</span><span class="val">${allMetrics[key].value}</span></div>`;
+          let val = allMetrics[key].value;
+          if (key === 'dividend_yield' && typeof val === 'number') val = val + '%';
+          grid.innerHTML += `<div class="metric"><span class="label">${labels[key] || key}</span><span class="val">${val}</span></div>`;
         }
 
         const newsList = document.getElementById('newsList');

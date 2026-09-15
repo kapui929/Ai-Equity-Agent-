@@ -4,10 +4,12 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Stock Analyzer Pro</title>
+  <title>AI Equity Research Agent</title>
+  <meta name="description" content="AI Equity Research Agent: a seven-dimension stock research framework covering macro, fundamentals, valuation, DCF, technicals, catalysts, and LLM review.">
+
   <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
   <style>
-    /* 🔥 新增的 AI 報告專屬樣式 */
+    /* AI report styles */
     .ai-phase {
       background: #1a1a2e;
       border-left: 4px solid #00d4ff;
@@ -54,7 +56,7 @@
       text-align: left;
     }
 
-    /* 修正原版置中的問題 */
+    /* Reset default centering/spacing */
     * {
       margin: 0;
       padding: 0;
@@ -352,7 +354,7 @@
 
   <div class="header">
     <h1>AI Equity Research Agent</h1>
-    <p>Comprehensive 6-Dimension Stock Analysis (Macro, Fundamental, Technical & AI)</p>
+    <p>Seven-Dimension Research Framework: Macro, Fundamentals, Valuation, DCF, Technicals, Catalysts, LLM Review</p>
   </div>
 
   <div class="quick-links">
@@ -481,7 +483,7 @@
         }
 
         renderChart(data.chart_data);
-        // --- 渲染 DCF 結果 ---
+        // Render DCF valuation output
         const dcfContent = document.getElementById('dcfContent');
         if (data.dcf_valuation && !data.dcf_valuation.error) {
           const dcf = data.dcf_valuation;
@@ -559,7 +561,7 @@
       el.className = 'score-value ' + (score >= 70 ? 'green' : score >= 40 ? 'yellow' : 'red');
     }
 
-    // 🔥 替換為支援 Gemini Harness Engineering JSON 格式的函數
+    // Parse structured AI report JSON; fall back to error state if malformed
     async function getAIReport() {
       const btn = document.getElementById('aiBtn');
       btn.disabled = true; btn.textContent = 'Generating...';
@@ -569,44 +571,44 @@
         const res = await fetch('/analyze?symbol=' + currentSymbol + '&market=' + currentMarket + '&ai_report=true');
         const data = await res.json();
 
-        // 檢查 AI 是否成功回傳 JSON 物件
+        // Check whether the AI returned a valid structured report
         if (data.ai_report && typeof data.ai_report === 'object' && !data.ai_report.error) {
           const ai = data.ai_report;
           const verdict = ai.phase_5_final_verdict || {};
           const recClass = verdict.recommendation || 'HOLD';
 
-          // 將 JSON 組合為漂亮的 HTML
+          // Render the structured report as HTML
           reportDiv.innerHTML = `
                 <h3 style="color:#a855f7; margin-bottom: 15px; border-bottom: 1px solid #333; padding-bottom: 10px;">
-                    🤖 Gemini Pro: Harness Engineering 邏輯審核報告
+                    AI Analyst: Structured Review Report
                 </h3>
                 <div class="ai-phase">
-                    <h4>Phase 1: 數據檢驗 (Sanity Check)</h4>
+                    <h4>Phase 1: Sanity Check</h4>
                     <p>${ai.phase_1_sanity_check}</p>
                 </div>
                 <div class="ai-phase">
-                    <h4>Phase 2: 盈利質量 (Profitability)</h4>
+                    <h4>Phase 2: Profitability</h4>
                     <p>${ai.phase_2_profitability}</p>
                 </div>
                 <div class="ai-phase">
-                    <h4>Phase 3: 市場情緒 (Sentiment)</h4>
+                    <h4>Phase 3: Sentiment</h4>
                     <p>${ai.phase_3_sentiment}</p>
                 </div>
                 <div class="ai-phase risk">
-                    <h4>Phase 4: 核心下行風險 (Downside Risk)</h4>
+                    <h4>Phase 4: Downside Risk</h4>
                     <p>${ai.phase_4_risk_assessment}</p>
                 </div>
                 <div class="verdict-box ${recClass}">
                     <h2 class="${recClass === 'BUY' ? 'green' : (recClass === 'SELL' ? 'red' : 'yellow')}">
                         ${verdict.recommendation}
                     </h2>
-                    <p style="font-size: 24px; font-weight: bold; margin: 10px 0;">信心分數: ${verdict.score}/100</p>
-                    <p><strong>核心邏輯：</strong> ${verdict.reasoning}</p>
+                    <p style="font-size: 24px; font-weight: bold; margin: 10px 0;">Confidence Score: ${verdict.score}/100</p>
+                    <p><strong>Reasoning:</strong> ${verdict.reasoning}</p>
                 </div>
             `;
         } else {
-          // 處理錯誤狀況
-          reportDiv.innerHTML = `<span class="red">生成報告失敗: ${data.ai_report?.error || '格式解析錯誤'}</span>`;
+          // Report generation failed or returned malformed data
+          reportDiv.innerHTML = `<span class="red">Report generation failed: ${data.ai_report?.error || 'Could not parse AI response'}</span>`;
         }
         reportDiv.style.display = 'block';
       } catch (e) {

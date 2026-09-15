@@ -158,21 +158,24 @@ class DCFModel:
             tg = min(p["tg"], wacc - 0.015)
             tg = max(0.02, tg)
             
-            # 2. 現金流平滑處理區塊
-            if len(pos) >= 3:
-                avg_f = np.mean([h["fcf"] for h in pos]) 
-                
-                # 如果最新 FCF 超過平均值的 3 倍，才進行平滑懲罰
-                if fcf > avg_f * 3.0:
-                    fcf_base = (fcf + avg_f) / 2
-                    fcf_note = "Blended (latest extreme outlier)"
+            # Base the 10-year forecast on the median of the last 3-5 positive
+            # FCF years rather than a single year -- median is robust to
+            # one-off items, buyback timing, and seasonality that would
+            # otherwise distort the whole projection.
+            recent = pos[-5:]
+            if len(recent) >= 2:
+                median_f = float(np.median([h["fcf"] for h in recent]))
+                fcf_base = median_f
+                confidence = "high" if len(recent) >= 3 else "medium"
+                deviation = abs(fcf - median_f) / median_f if median_f else 0
+                if deviation > 0.30:
+                    fcf_note = f"Using {len(recent)}-yr median FCF (latest year deviates {deviation*100:.0f}% from median)"
                 else:
-                    fcf_base = fcf
-                    fcf_note = "Using latest FCF"
+                    fcf_note = f"Using {len(recent)}-yr median FCF"
             else:
-                # 歷史數據不足 3 年時的處理
                 fcf_base = fcf
-                fcf_note = "Limited history"
+                fcf_note = "Limited history (single year FCF)"
+                confidence = "low"
 
             projs = []
             pv_sum = 0
@@ -225,6 +228,7 @@ class DCFModel:
                 "upside": f"{upside:+.1f}%", "verdict": verdict, "currency": cs,
                 "growth_analysis": {"blended": f"{g_high*100:.1f}%", "signals": gd},
                 "fcf_history": {"current": f"{cs}{fcf:,.0f}", "base_used": f"{cs}{fcf_base:,.0f}", "note": fcf_note,
+                    "confidence": confidence,
                     "data": [{"year": h.get("year","?"), "fcf": f"{cs}{h['fcf']:,.0f}"} for h in fcf_hist]},
                 "wacc_detail": {"wacc": f"{wacc*100:.2f}%", "cost_of_equity": f"{ke*100:.2f}%",
                     "beta": round(beta, 2), "risk_free": f"{p['rf']*100:.1f}%", "erp": f"{p['erp']*100:.1f}%",
@@ -270,7 +274,7 @@ class DCFModel:
                                     capex = abs(float(cv))
                             hist.append({"year": yr, "fcf": round(val - capex)})
         except: pass
-        
+
         hist = sorted(hist, key=lambda x: x["year"])
         if hist:
             pos_fcfs = [h["fcf"] for h in hist if h["fcf"] > 0]

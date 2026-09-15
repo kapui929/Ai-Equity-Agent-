@@ -23,13 +23,89 @@ def index():
 # ==========================================
 # 評分邏輯函數 (負責驅動前端的 UI 面板)
 # ==========================================
-def score_quality(info):
+def _get_roic(tk, info):
+    """
+    Post-tax return on invested capital, used as a cross-check against ROE.
+    Heavy buybacks shrink the equity base (ROE's denominator) without a
+    matching improvement in operating returns, which can make ROE look far
+    better than the business actually performs -- ROIC isn't affected by
+    that distortion since invested capital includes debt and excludes the
+    buyback-driven equity contraction.
+    """
+    try:
+        fin = tk.financials
+        if fin is None or fin.empty:
+            return None
+        ebit = tax_rate = None
+        for lbl in fin.index:
+            ll = str(lbl).lower()
+            if ll == "ebit":
+                ebit = fin.loc[lbl].iloc[0]
+            elif "tax rate for calcs" in ll:
+                tax_rate = fin.loc[lbl].iloc[0]
+        if ebit is None or ebit != ebit:  # NaN check
+            return None
+        if tax_rate is None or tax_rate != tax_rate:
+            tax_rate = 0.21  # fallback to a typical statutory rate when unavailable
+
+        total_debt = info.get("totalDebt") or 0
+        total_cash = info.get("totalCash") or 0
+        book_value = info.get("bookValue")
+        shares = info.get("sharesOutstanding")
+        if book_value is None or not shares:
+            return None
+        total_equity = book_value * shares
+
+        invested_capital = total_debt + total_equity - total_cash
+        if invested_capital <= 0:
+            return None
+
+        nopat = float(ebit) * (1 - float(tax_rate))
+        return round(nopat / invested_capital * 100, 2)
+    except Exception:
+        return None
+
+
+def _normalize_dividend_yield_pct(info):
+    """
+    yfinance's dividendYield field is already percentage-scaled (0.33 means
+    0.33%), including for ETFs/instruments with no dividendRate. Guessing
+    the scale from magnitude alone is unsafe -- small legitimate yields
+    (e.g. SPY at 0.98%) are indistinguishable from an already-scaled value
+    that still needs *100. Prefer cross-checking against dividendRate/price
+    when available (unambiguous), otherwise trust dividendYield as-is.
+    """
+    dy = info.get("dividendYield")
+    if dy is None:
+        return None
+
+    rate = info.get("dividendRate")
+    price = info.get("currentPrice") or info.get("regularMarketPrice")
+    if rate and price:
+        return round(rate / price * 100, 2)
+
+    return round(dy, 2)
+
+
+def score_quality(info, tk):
     breakdown, total = {}, 0
     roe = info.get("returnOnEquity")
     if roe is not None:
         roe_pct = round(roe * 100, 2) if abs(roe) < 10 else round(roe, 2)
-        s = min(30, max(0, int(roe_pct * 1.5))) if roe_pct > 0 else 0
-        breakdown["roe"] = {"value": roe_pct, "score": s}; total += s
+        roic_pct = _get_roic(tk, info) if roe_pct > 50 else None
+        if roic_pct is not None and (roe_pct - roic_pct) > 20:
+            # ROE looks inflated relative to ROIC -- score on ROIC instead and
+            # flag it so the frontend can warn instead of showing a misleading 30/30.
+            s = min(30, max(0, int(roic_pct * 1.5))) if roic_pct > 0 else 0
+            breakdown["roe"] = {
+                "value": roe_pct,
+                "score": s,
+                "flag": f"ROE {roe_pct}% likely inflated by buybacks (ROIC {roic_pct}%); scored on ROIC instead",
+            }
+        else:
+            s = min(30, max(0, int(roe_pct * 1.5))) if roe_pct > 0 else 0
+            breakdown["roe"] = {"value": roe_pct, "score": s}
+        total += s
     else: breakdown["roe"] = {"value": "N/A", "score": 0}
 
     margin = info.get("profitMargins")
@@ -84,9 +160,8 @@ def score_valuation(info):
         breakdown["pb_ratio"] = {"value": pb, "score": s}; total += s
     else: breakdown["pb_ratio"] = {"value": "N/A", "score": 0}
 
-    dy = info.get("dividendYield")
-    if dy is not None:
-        dy_pct = round(dy, 2)
+    dy_pct = _normalize_dividend_yield_pct(info)
+    if dy_pct is not None:
         s = min(30, max(0, int(dy_pct * 8)))
         breakdown["dividend_yield"] = {"value": dy_pct, "score": s}; total += s
     else: breakdown["dividend_yield"] = {"value": "N/A", "score": 0}
@@ -126,7 +201,7 @@ async def analyze(symbol: str = Query(...), market: str = Query("US"), ai_report
         # 抓取基本面數據
         try:
             info = tk.info
-            quality = score_quality(info)
+            quality = score_quality(info, tk)
             valuation = score_valuation(info)
             overall = round(quality["score"] * 0.55 + valuation["score"] * 0.45)
             name = info.get("shortName") or info.get("longName") or ticker_symbol

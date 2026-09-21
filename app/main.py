@@ -4,10 +4,12 @@ import yfinance as yf
 from fastapi import FastAPI, Query
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
+from pydantic import BaseModel
 
 # 導入 AI 與 DCF 服務
 from app.services.ai_analyst import AIAnalyst
 from app.services.dcf_model import DCFModel
+from app.services.trend_score import get_trend_score
 
 app = FastAPI()
 app.mount("/static", StaticFiles(directory="app/static"), name="static")
@@ -275,3 +277,44 @@ async def analyze(symbol: str = Query(...), market: str = Query("US"), ai_report
 
     except Exception as e:
         return {"error": f"API 發生錯誤: {str(e)}"}
+
+
+# ==========================================
+# Dimension 8: Technical Trend Screening (Minervini Trend Template)
+# Educational screening tool -- scores objective rule counts, not buy/sell calls.
+# ==========================================
+class ScreenRequest(BaseModel):
+    symbols: list[str]
+    market: str = "US"
+
+
+def _resolve_symbol(symbol: str, market: str) -> str:
+    if market == "TW": return f"{symbol}.TW"
+    if market == "HK": return f"{symbol.zfill(4)}.HK"
+    if market == "CRYPTO": return f"{symbol}-USD"
+    return symbol.upper()
+
+
+@app.get("/trend-score")
+async def trend_score(symbol: str = Query(...), market: str = Query("US")):
+    ticker_symbol = _resolve_symbol(symbol, market)
+    return await asyncio.to_thread(get_trend_score, ticker_symbol, market)
+
+
+@app.post("/screen")
+async def screen(req: ScreenRequest):
+    async def score_one(sym: str):
+        ticker_symbol = _resolve_symbol(sym, req.market)
+        try:
+            return await asyncio.to_thread(get_trend_score, ticker_symbol, req.market)
+        except Exception as e:
+            return {"symbol": ticker_symbol, "error": f"Screening failed: {str(e)}"}
+
+    results = await asyncio.gather(*(score_one(s) for s in req.symbols))
+
+    # Sort by trend_score descending; symbols with errors sink to the bottom.
+    def sort_key(r):
+        return r.get("trend_score", -1) if "error" not in r else -1
+
+    results = sorted(results, key=sort_key, reverse=True)
+    return {"results": results}

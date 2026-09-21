@@ -347,6 +347,146 @@
       background: #2a2a4e;
       border-color: #00d4ff;
     }
+
+    .screener-section {
+      max-width: 900px;
+      margin: 0 auto 30px auto;
+      padding: 0 16px;
+    }
+
+    .screener-box {
+      background: #12121a;
+      border: 1px solid #222;
+      border-radius: 12px;
+      padding: 20px;
+    }
+
+    .screener-box h2 {
+      color: #00d4ff;
+      font-size: 18px;
+      margin-bottom: 8px;
+    }
+
+    .screener-note {
+      color: #888;
+      font-size: 12px;
+      margin-bottom: 14px;
+    }
+
+    .screener-input-row {
+      display: flex;
+      gap: 8px;
+      flex-wrap: wrap;
+      margin-bottom: 16px;
+    }
+
+    .screener-input-row input {
+      flex: 1;
+      min-width: 200px;
+      padding: 12px 16px;
+      border-radius: 8px;
+      border: 1px solid #333;
+      background: #1a1a2e;
+      color: #fff;
+      font-size: 14px;
+    }
+
+    .screener-input-row select,
+    .screener-input-row button {
+      padding: 12px 16px;
+      border-radius: 8px;
+      border: 1px solid #333;
+      background: #1a1a2e;
+      color: #fff;
+      font-size: 14px;
+    }
+
+    .screener-input-row button {
+      background: linear-gradient(135deg, #00d4ff, #0090ff);
+      color: #000;
+      font-weight: 700;
+      cursor: pointer;
+      border: none;
+    }
+
+    .screener-input-row button:disabled {
+      opacity: 0.5;
+      cursor: not-allowed;
+    }
+
+    .screener-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13px;
+    }
+
+    .screener-table th,
+    .screener-table td {
+      text-align: left;
+      padding: 10px 8px;
+      border-bottom: 1px solid #222;
+    }
+
+    .screener-table th {
+      color: #888;
+      font-weight: 600;
+      font-size: 11px;
+      text-transform: uppercase;
+    }
+
+    .screener-row {
+      cursor: pointer;
+    }
+
+    .screener-row:hover {
+      background: #1a1a2e;
+    }
+
+    .trend-badge {
+      display: inline-block;
+      padding: 3px 10px;
+      border-radius: 12px;
+      font-weight: 700;
+      font-size: 12px;
+    }
+
+    .trend-badge.high {
+      background: rgba(0, 230, 118, 0.15);
+      color: #00e676;
+    }
+
+    .trend-badge.mid {
+      background: rgba(255, 171, 0, 0.15);
+      color: #ffab00;
+    }
+
+    .trend-badge.low {
+      background: rgba(136, 136, 136, 0.15);
+      color: #888;
+    }
+
+    .screener-detail {
+      background: #1a1a2e;
+      padding: 12px;
+      border-radius: 8px;
+      margin: 4px 0 8px 0;
+      font-size: 12px;
+    }
+
+    .screener-detail ul {
+      list-style: none;
+      margin-top: 6px;
+    }
+
+    .screener-detail li {
+      padding: 3px 0;
+      color: #ccc;
+    }
+
+    .screener-error {
+      color: #ff5252;
+      font-size: 12px;
+    }
   </style>
 </head>
 
@@ -354,7 +494,7 @@
 
   <div class="header">
     <h1>AI Equity Research Agent</h1>
-    <p>Seven-Dimension Research Framework: Macro, Fundamentals, Valuation, DCF, Technicals, Catalysts, LLM Review</p>
+    <p>Seven-Dimension Research Framework + Technical Trend Screening: Macro, Fundamentals, Valuation, DCF, Technicals, Catalysts, LLM Review</p>
   </div>
 
   <div class="quick-links">
@@ -374,6 +514,37 @@
       <option value="CRYPTO">Crypto</option>
     </select>
     <button id="analyzeBtn" onclick="analyze()">Analyze</button>
+  </div>
+
+  <div class="screener-section">
+    <div class="screener-box">
+      <h2>Technical Trend Screener</h2>
+      <p class="screener-note">
+        Dimension 8: scores each symbol against Minervini's Trend Template (0-8 rules passed).
+        Objective rule-count only -- not a buy/sell recommendation.
+      </p>
+      <div class="screener-input-row">
+        <input type="text" id="screenerSymbols" placeholder="Symbols, comma separated (e.g. AAPL, NVDA, 2330, 0700)">
+        <select id="screenerMarket">
+          <option value="US">US</option>
+          <option value="TW">TW</option>
+          <option value="HK">HK</option>
+          <option value="CRYPTO">Crypto</option>
+        </select>
+        <button id="screenerBtn" onclick="runScreen()">Screen</button>
+      </div>
+      <div id="screenerError" class="screener-error"></div>
+      <table class="screener-table" id="screenerTable" style="display:none;">
+        <thead>
+          <tr>
+            <th>Symbol</th>
+            <th>Trend Score</th>
+            <th>As Of</th>
+          </tr>
+        </thead>
+        <tbody id="screenerBody"></tbody>
+      </table>
+    </div>
   </div>
 
   <div class="container">
@@ -620,6 +791,86 @@
     }
 
     document.getElementById('symbol').addEventListener('keypress', e => { if (e.key === 'Enter') analyze(); });
+
+    // Dimension 8: Technical Trend Screener (Minervini Trend Template)
+    let screenerResults = [];
+
+    function trendBadgeClass(score, maxScore) {
+      if (!maxScore) return 'low';
+      const ratio = score / maxScore;
+      if (ratio >= 0.875) return 'high';
+      if (ratio >= 0.5) return 'mid';
+      return 'low';
+    }
+
+    async function runScreen() {
+      const raw = document.getElementById('screenerSymbols').value.trim();
+      const market = document.getElementById('screenerMarket').value;
+      const errorEl = document.getElementById('screenerError');
+      const table = document.getElementById('screenerTable');
+      const body = document.getElementById('screenerBody');
+      const btn = document.getElementById('screenerBtn');
+
+      errorEl.textContent = '';
+      if (!raw) return;
+
+      const symbols = raw.split(',').map(s => s.trim()).filter(Boolean);
+      if (symbols.length === 0) return;
+
+      btn.disabled = true; btn.textContent = 'Screening...';
+      table.style.display = 'none';
+      body.innerHTML = '';
+
+      try {
+        const res = await fetch('/screen', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ symbols, market })
+        });
+        const data = await res.json();
+        if (data.error) throw new Error(data.error);
+
+        screenerResults = data.results || [];
+        renderScreenerTable();
+        table.style.display = screenerResults.length ? 'table' : 'none';
+      } catch (e) {
+        errorEl.textContent = e.message;
+      } finally {
+        btn.disabled = false; btn.textContent = 'Screen';
+      }
+    }
+
+    function renderScreenerTable() {
+      const body = document.getElementById('screenerBody');
+      body.innerHTML = '';
+
+      screenerResults.forEach((r, idx) => {
+        if (r.error) {
+          body.innerHTML += `<tr><td>${r.symbol || '?'}</td><td colspan="2" class="screener-error">${r.error}</td></tr>`;
+          return;
+        }
+        const badgeClass = trendBadgeClass(r.trend_score, r.max_score);
+        body.innerHTML += `
+          <tr class="screener-row" onclick="toggleDetail(${idx})">
+            <td>${r.symbol}</td>
+            <td><span class="trend-badge ${badgeClass}">${r.trend_score}/${r.max_score}</span></td>
+            <td>${r.as_of_date || '--'}</td>
+          </tr>
+          <tr id="detail-${idx}" style="display:none;"><td colspan="3">
+            <div class="screener-detail">
+              <ul>
+                ${(r.checks || []).map(c => `<li>${c.passed === true ? '&#10003;' : (c.passed === false ? '&#10007;' : 'N/A')} ${c.rule}</li>`).join('')}
+              </ul>
+            </div>
+          </td></tr>
+        `;
+      });
+    }
+
+    function toggleDetail(idx) {
+      const row = document.getElementById('detail-' + idx);
+      if (row) row.style.display = row.style.display === 'none' ? 'table-row' : 'none';
+    }
   </script>
 </body>
 

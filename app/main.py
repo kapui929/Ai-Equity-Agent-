@@ -215,20 +215,23 @@ async def analyze(symbol: str = Query(...), market: str = Query("US"), ai_report
             name = f"{ticker_symbol} (Live Chart, API Limited)"
             sector = "N/A"
 
-        # 抓取新聞
-        raw_news = tk.news
+        # 抓取新聞 -- 獨立 try/except，Yahoo 新聞端點不穩定時不應拖垮整個分析結果
         news_list = []
         news_summary = "暫無新聞"
-        if raw_news:
-            for n in raw_news:
-                title = n.get("content", {}).get("title", "") or n.get("title", "")
-                link_obj = n.get("content", {}).get("clickThroughUrl", {}) or n.get("link", "")
-                link = link_obj.get("url", "") if isinstance(link_obj, dict) else link_obj
-                publisher = n.get("content", {}).get("provider", {}).get("displayName", "") or n.get("publisher", "")
-                if title and link: news_list.append({"title": title, "link": link, "publisher": publisher})
-                if len(news_list) >= 3: break
-            if news_list:
-                news_summary = " | ".join([n["title"] for n in news_list])
+        try:
+            raw_news = tk.news
+            if raw_news:
+                for n in raw_news:
+                    title = n.get("content", {}).get("title", "") or n.get("title", "")
+                    link_obj = n.get("content", {}).get("clickThroughUrl", {}) or n.get("link", "")
+                    link = link_obj.get("url", "") if isinstance(link_obj, dict) else link_obj
+                    publisher = n.get("content", {}).get("provider", {}).get("displayName", "") or n.get("publisher", "")
+                    if title and link: news_list.append({"title": title, "link": link, "publisher": publisher})
+                    if len(news_list) >= 3: break
+                if news_list:
+                    news_summary = " | ".join([n["title"] for n in news_list])
+        except Exception:
+            pass  # Yahoo news endpoint flaky (e.g. "Will be right back") -- keep going without news
 
         # 準備基礎返回結果
         result = {
@@ -276,7 +279,13 @@ async def analyze(symbol: str = Query(...), market: str = Query("US"), ai_report
         return result
 
     except Exception as e:
-        return {"error": f"API 發生錯誤: {str(e)}"}
+        err_msg = str(e)
+        # yfinance 在 Yahoo 端點被限流/回維護頁時會拋出這個固定字串，
+        # 其實不是 Yahoo 全站掛掉，而是這次請求被擋。用友善訊息取代，
+        # 避免用戶誤判成系統性故障。
+        if "YAHOO! FINANCE IS CURRENTLY DOWN" in err_msg or "Will be right back" in err_msg:
+            return {"error": f"Yahoo Finance 暫時限流中，請稍等幾秒再試一次 ({ticker_symbol})"}
+        return {"error": f"API 發生錯誤: {err_msg}"}
 
 
 # ==========================================

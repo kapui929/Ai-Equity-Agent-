@@ -92,16 +92,24 @@ def _return_252d(data: dict) -> float | None:
 
 def calculate_relative_strength(symbol_return_252d: float | None, benchmark_return_252d: float | None) -> float | None:
     """
-    Simplified RS: ratio of the stock's 252-day return to the benchmark's.
-    This is NOT the official IBD RS Rating (1-99 percentile vs the whole
-    market) -- it's a directional proxy: >1 means it outperformed the
-    benchmark over the trailing year.
+    Wealth relative: (1 + stock return) / (1 + benchmark return).
+
+    Greater than 1 means the stock outperformed the benchmark over the
+    trailing year. This is NOT the official IBD RS Rating (1-99 percentile
+    vs the whole market).
+
+    Dividing the raw returns is wrong when either return is negative.
+    In a down market the stock that fell further produces a ratio above 1
+    and was scored as outperforming. Comparing wealth relatives keeps
+    "> 1 means outperformed" true for negative returns as well.
     """
     if symbol_return_252d is None or benchmark_return_252d is None:
         return None
-    if benchmark_return_252d == 0:
+    numerator = 1 + symbol_return_252d
+    denominator = 1 + benchmark_return_252d
+    if numerator <= 0 or denominator <= 0:
         return None
-    return symbol_return_252d / benchmark_return_252d
+    return numerator / denominator
 
 
 def score_trend_template(data: dict, rs_ratio: float | None, rows_available: int) -> dict:

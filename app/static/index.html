@@ -244,6 +244,57 @@
       font-weight: 600;
     }
 
+    .dcf-notes {
+      margin-top: 12px;
+      font-size: 13px;
+      color: #bbb;
+      line-height: 1.5;
+    }
+
+    .dcf-notes p {
+      margin-bottom: 8px;
+    }
+
+    .dcf-subtitle {
+      margin: 16px 0 8px;
+      color: #00d4ff;
+      font-size: 14px;
+    }
+
+    .dcf-table-wrap {
+      overflow-x: auto;
+    }
+
+    .dcf-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12px;
+    }
+
+    .dcf-table th,
+    .dcf-table td {
+      border: 1px solid #333;
+      padding: 6px 8px;
+      text-align: right;
+      white-space: nowrap;
+    }
+
+    .dcf-table th:first-child,
+    .dcf-table td:first-child {
+      text-align: left;
+    }
+
+    .dcf-table th {
+      color: #888;
+      font-weight: 600;
+    }
+
+    .dcf-table td.base {
+      background: rgba(0, 212, 255, 0.18);
+      color: #fff;
+      font-weight: 700;
+    }
+
     .chart-container {
       position: relative;
       height: 300px;
@@ -637,9 +688,10 @@
         grid.innerHTML = '';
         const allMetrics = { ...data.quality.breakdown, ...data.valuation.breakdown };
         const labels = { roe: 'ROE', profit_margin: 'Profit Margin', debt_to_equity: 'Debt/Equity', revenue_growth: 'Rev Growth', pe_ratio: 'P/E', pb_ratio: 'P/B', dividend_yield: 'Div Yield' };
+        const percentMetrics = ['roe', 'profit_margin', 'revenue_growth', 'dividend_yield'];
         for (let key in allMetrics) {
           let val = allMetrics[key].value;
-          if (key === 'dividend_yield' && typeof val === 'number') val = val + '%';
+          if (percentMetrics.includes(key) && typeof val === 'number') val = val + '%';
           grid.innerHTML += `<div class="metric"><span class="label">${labels[key] || key}</span><span class="val">${val}</span></div>`;
         }
 
@@ -654,15 +706,88 @@
         }
 
         renderChart(data.chart_data);
-        // Render DCF valuation output
-        const dcfContent = document.getElementById('dcfContent');
-        if (data.dcf_valuation && !data.dcf_valuation.error) {
-          const dcf = data.dcf_valuation;
-          const isUndervalued = parseFloat(dcf.upside) > 0;
-          const color = isUndervalued ? '#00e676' : '#ff5252';
+        renderDcf(data.dcf_valuation);
 
-          dcfContent.innerHTML = `
-        <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap;">
+        document.getElementById('resultCard').classList.add('visible');
+      } catch (e) {
+        document.getElementById('error').textContent = e.message;
+        document.getElementById('error').style.display = 'block';
+      } finally {
+        document.getElementById('loading').style.display = 'none';
+        document.getElementById('analyzeBtn').disabled = false;
+      }
+    }
+
+    function renderDcf(dcfValuation) {
+      const dcfContent = document.getElementById('dcfContent');
+      if (!dcfValuation || dcfValuation.error) {
+        dcfContent.innerHTML = `<p style="color:#ffab00;">DCF Model Unavailable: ${dcfValuation?.error || 'Insufficient fundamental data for this stock.'}</p>`;
+        return;
+      }
+
+      const dcf = dcfValuation;
+      const assumptions = dcf.assumptions || {};
+      const isUndervalued = parseFloat(dcf.upside) > 0;
+      const color = isUndervalued ? '#00e676' : '#ff5252';
+      const fields = [
+        ['Currency', assumptions.currency],
+        ['Risk-free rate', assumptions.risk_free],
+        ['Beta', assumptions.beta],
+        ['Equity risk premium', assumptions.erp],
+        ['Cost of equity', assumptions.cost_of_equity],
+        ['Cost of debt', assumptions.cost_of_debt],
+        ['WACC', assumptions.wacc],
+        ['Discount rate used', assumptions.discount_rate],
+        ['Tax rate', assumptions.tax],
+        ['Terminal growth', assumptions.terminal_growth],
+        ['Base FCF', assumptions.base_fcf],
+        ['Net cash', assumptions.net_cash],
+        ['Shares', assumptions.shares],
+      ];
+      const assumptionHtml = fields
+        .filter(([, value]) => value !== undefined && value !== null && value !== '')
+        .map(([label, value]) => `<div class="metric"><span class="label">${label}</span><span class="val">${value}</span></div>`)
+        .join('');
+
+      const notes = [
+        assumptions.method,
+        assumptions.growth_path,
+        assumptions.terminal_growth_note,
+        assumptions.beta_note,
+        assumptions.cost_of_debt_note,
+        assumptions.fx_note,
+        assumptions.cash_note,
+        assumptions.fcf_note,
+      ].filter(Boolean).map(note => `<p>${note}</p>`).join('');
+
+      const sens = dcf.sensitivity || {};
+      const columns = sens.columns || [];
+      const sensRows = sens.rows || [];
+      const midCol = Math.floor(columns.length / 2);
+      const midRow = Math.floor(sensRows.length / 2);
+      let sensHtml = '';
+      if (columns.length && sensRows.length) {
+        const head = columns.map((col, i) => `<th${i === midCol ? ' class="base"' : ''}>g ${col}</th>`).join('');
+        const body = sensRows.map((row, r) => {
+          const cells = (row.values || []).map((value, c) => {
+            const mark = r === midRow && c === midCol ? ' class="base"' : '';
+            return `<td${mark}>${value}</td>`;
+          }).join('');
+          return `<tr><td>${row.discount}</td>${cells}</tr>`;
+        }).join('');
+        sensHtml = `
+          <h3 class="dcf-subtitle">Sensitivity (full DCF rerun, value per share)</h3>
+          <p class="dcf-notes">Rows are the discount rate. Columns are terminal growth. The highlighted cell is the base case. Each cell rebuilds the 10-year forecast.</p>
+          <div class="dcf-table-wrap">
+            <table class="dcf-table">
+              <thead><tr><th>Discount</th>${head}</tr></thead>
+              <tbody>${body}</tbody>
+            </table>
+          </div>`;
+      }
+
+      dcfContent.innerHTML = `
+        <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px;">
             <div>
                 <p style="color:#888; font-size:13px; margin-bottom: 4px;">Intrinsic Value (Target)</p>
                 <h3 style="font-size:32px; color: ${color};">${dcf.currency} ${dcf.target_price}</h3>
@@ -673,24 +798,11 @@
                 <p style="font-size:14px; font-weight: bold; color: ${color}; margin-top: 4px;">${dcf.verdict}</p>
             </div>
         </div>
-        <div style="margin-top: 15px; padding-top: 15px; border-top: 1px solid #333; display: flex; gap: 20px; font-size: 13px; color: #aaa;">
-            <span><strong>WACC:</strong> ${dcf.wacc_detail.wacc}</span>
-            <span><strong>Terminal Growth:</strong> ${dcf.assumptions.terminal_growth}</span>
-            <span><strong>Base FCF:</strong> ${dcf.fcf_history.base_used}</span>
-        </div>
-    `;
-        } else {
-          dcfContent.innerHTML = `<p style="color:#ffab00;">DCF Model Unavailable: ${data.dcf_valuation?.error || 'Insufficient fundamental data for this stock.'}</p>`;
-        }
-
-        document.getElementById('resultCard').classList.add('visible');
-      } catch (e) {
-        document.getElementById('error').textContent = e.message;
-        document.getElementById('error').style.display = 'block';
-      } finally {
-        document.getElementById('loading').style.display = 'none';
-        document.getElementById('analyzeBtn').disabled = false;
-      }
+        <h3 class="dcf-subtitle">Assumptions</h3>
+        <div class="metric-grid">${assumptionHtml}</div>
+        <div class="dcf-notes">${notes}</div>
+        ${sensHtml}
+      `;
     }
 
     function renderChart(chartData) {

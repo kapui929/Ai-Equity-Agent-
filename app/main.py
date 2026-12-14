@@ -9,6 +9,7 @@ from pydantic import BaseModel
 # 導入 AI 與 DCF 服務
 from app.services.ai_analyst import AIAnalyst
 from app.services.dcf_model import DCFModel
+from app.services.symbols import normalize_symbol
 from app.services.trend_score import get_trend_score
 
 app = FastAPI()
@@ -175,10 +176,8 @@ def score_valuation(info):
 # ==========================================
 @app.get("/analyze")
 async def analyze(symbol: str = Query(...), market: str = Query("US"), ai_report: bool = Query(False)):
-    if market == "TW": ticker_symbol = f"{symbol}.TW"
-    elif market == "HK": ticker_symbol = f"{symbol.zfill(4)}.HK"
-    elif market == "CRYPTO": ticker_symbol = f"{symbol}-USD"
-    else: ticker_symbol = symbol.upper()
+    # Local code plus the market dropdown: 0388 + HK, 388 + HK, 2330 + TW.
+    ticker_symbol = normalize_symbol(symbol, market)
 
     try:
         # 已復原為最乾淨的 Ticker
@@ -198,7 +197,6 @@ async def analyze(symbol: str = Query(...), market: str = Query("US"), ai_report
         real_price = chart_prices[-1]
 
         currency_map = {"HK": "HKD", "TW": "TWD", "US": "USD", "CRYPTO": "USD"}
-        display_currency = currency_map.get(market, "USD")
 
         # 抓取基本面數據
         try:
@@ -208,7 +206,11 @@ async def analyze(symbol: str = Query(...), market: str = Query("US"), ai_report
             overall = round(quality["score"] * 0.55 + valuation["score"] * 0.45)
             name = info.get("shortName") or info.get("longName") or ticker_symbol
             sector = info.get("sector") or "N/A"
+            # Quote currency comes from the security, not the market dropdown.
+            # 0388.HK is HKD even if the dropdown says US.
+            display_currency = info.get("currency") or currency_map.get(market, "USD")
         except Exception:
+            display_currency = currency_map.get(market, "USD")
             quality = {"score": "-", "breakdown": {"roe": {"value": "Rate Limited", "score": 0}}}
             valuation = {"score": "-", "breakdown": {"pe_ratio": {"value": "Rate Limited", "score": 0}}}
             overall = "-"
@@ -298,10 +300,7 @@ class ScreenRequest(BaseModel):
 
 
 def _resolve_symbol(symbol: str, market: str) -> str:
-    if market == "TW": return f"{symbol}.TW"
-    if market == "HK": return f"{symbol.zfill(4)}.HK"
-    if market == "CRYPTO": return f"{symbol}-USD"
-    return symbol.upper()
+    return normalize_symbol(symbol, market)
 
 
 @app.get("/trend-score")

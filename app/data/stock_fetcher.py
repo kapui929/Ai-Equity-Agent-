@@ -5,6 +5,8 @@ stock_fetcher.py - 股票数据获取器
 
 import yfinance as yf
 
+from app.services.symbols import normalize_symbol
+
 
 class StockFetcher:
     """股票数据获取器"""
@@ -18,9 +20,8 @@ class StockFetcher:
     }
 
     def _build_ticker(self, symbol: str, market: str) -> str:
-        """组合完整的股票代码"""
-        suffix = self.MARKET_SUFFIX.get(market.upper(), "")
-        return f"{symbol}{suffix}"
+        """组合完整的股票代码。0388 和 388 在港股都会补成 0388.HK，已带后缀的代码不会再加一次。"""
+        return normalize_symbol(symbol, market)
 
     def fetch(self, symbol: str, market: str = "US") -> dict:
         """

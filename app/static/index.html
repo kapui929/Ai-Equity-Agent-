@@ -230,6 +230,7 @@
     .metric {
       display: flex;
       justify-content: space-between;
+      gap: 12px;
       padding: 8px 12px;
       background: #1a1a2e;
       border-radius: 6px;
@@ -242,6 +243,101 @@
 
     .metric .val {
       font-weight: 600;
+    }
+
+    .dcf-notes {
+      margin-top: 12px;
+      font-size: 13px;
+      color: #bbb;
+      line-height: 1.5;
+    }
+
+    .dcf-notes p {
+      margin-bottom: 8px;
+    }
+
+    .dcf-subtitle {
+      margin: 16px 0 8px;
+      color: #00d4ff;
+      font-size: 14px;
+    }
+
+    .dcf-table-wrap {
+      overflow-x: auto;
+    }
+
+    .dcf-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12px;
+    }
+
+    .dcf-table th,
+    .dcf-table td {
+      border: 1px solid #333;
+      padding: 6px 8px;
+      text-align: right;
+      white-space: nowrap;
+    }
+
+    .dcf-table th:first-child,
+    .dcf-table td:first-child {
+      text-align: left;
+    }
+
+    .dcf-table th {
+      color: #888;
+      font-weight: 600;
+    }
+
+    .dcf-table td.base {
+      background: rgba(0, 212, 255, 0.18);
+      color: #fff;
+      font-weight: 700;
+    }
+
+    .dcf-warning {
+      background: rgba(255, 171, 0, 0.12);
+      border: 1px solid #ffab00;
+      color: #ffcc80;
+      padding: 10px 12px;
+      border-radius: 8px;
+      margin-top: 12px;
+      font-size: 13px;
+      line-height: 1.45;
+    }
+
+    .field-row {
+      display: grid;
+      grid-template-columns: 130px 1fr 130px;
+      gap: 8px;
+      align-items: center;
+      margin: 6px 0;
+      font-size: 12px;
+    }
+
+    .field-track {
+      position: relative;
+      height: 16px;
+      background: #12121c;
+      border-radius: 4px;
+    }
+
+    .field-bar {
+      position: absolute;
+      top: 3px;
+      height: 10px;
+      background: #00d4ff;
+      border-radius: 3px;
+      min-width: 3px;
+    }
+
+    .field-bar.market {
+      background: #e0e0e0;
+    }
+
+    .field-bar.warn {
+      background: #ffab00;
     }
 
     .chart-container {
@@ -637,9 +733,10 @@
         grid.innerHTML = '';
         const allMetrics = { ...data.quality.breakdown, ...data.valuation.breakdown };
         const labels = { roe: 'ROE', profit_margin: 'Profit Margin', debt_to_equity: 'Debt/Equity', revenue_growth: 'Rev Growth', pe_ratio: 'P/E', pb_ratio: 'P/B', dividend_yield: 'Div Yield' };
+        const percentMetrics = ['roe', 'profit_margin', 'revenue_growth', 'dividend_yield'];
         for (let key in allMetrics) {
           let val = allMetrics[key].value;
-          if (key === 'dividend_yield' && typeof val === 'number') val = val + '%';
+          if (percentMetrics.includes(key) && typeof val === 'number') val = val + '%';
           grid.innerHTML += `<div class="metric"><span class="label">${labels[key] || key}</span><span class="val">${val}</span></div>`;
         }
 
@@ -654,34 +751,7 @@
         }
 
         renderChart(data.chart_data);
-        // Render DCF valuation output
-        const dcfContent = document.getElementById('dcfContent');
-        if (data.dcf_valuation && !data.dcf_valuation.error) {
-          const dcf = data.dcf_valuation;
-          const isUndervalued = parseFloat(dcf.upside) > 0;
-          const color = isUndervalued ? '#00e676' : '#ff5252';
-
-          dcfContent.innerHTML = `
-        <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap;">
-            <div>
-                <p style="color:#888; font-size:13px; margin-bottom: 4px;">Intrinsic Value (Target)</p>
-                <h3 style="font-size:32px; color: ${color};">${dcf.currency} ${dcf.target_price}</h3>
-            </div>
-            <div style="text-align: right;">
-                <p style="color:#888; font-size:13px; margin-bottom: 4px;">Upside / Downside</p>
-                <h3 style="font-size:24px; color: ${color};">${dcf.upside}</h3>
-                <p style="font-size:14px; font-weight: bold; color: ${color}; margin-top: 4px;">${dcf.verdict}</p>
-            </div>
-        </div>
-        <div style="margin-top: 15px; padding-top: 15px; border-top: 1px solid #333; display: flex; gap: 20px; font-size: 13px; color: #aaa;">
-            <span><strong>WACC:</strong> ${dcf.wacc_detail.wacc}</span>
-            <span><strong>Terminal Growth:</strong> ${dcf.assumptions.terminal_growth}</span>
-            <span><strong>Base FCF:</strong> ${dcf.fcf_history.base_used}</span>
-        </div>
-    `;
-        } else {
-          dcfContent.innerHTML = `<p style="color:#ffab00;">DCF Model Unavailable: ${data.dcf_valuation?.error || 'Insufficient fundamental data for this stock.'}</p>`;
-        }
+        renderDcf(data.dcf_valuation);
 
         document.getElementById('resultCard').classList.add('visible');
       } catch (e) {
@@ -691,6 +761,134 @@
         document.getElementById('loading').style.display = 'none';
         document.getElementById('analyzeBtn').disabled = false;
       }
+    }
+
+    function renderDcf(dcfValuation) {
+      const dcfContent = document.getElementById('dcfContent');
+      if (!dcfValuation || dcfValuation.error) {
+        dcfContent.innerHTML = `<p style="color:#ffab00;">DCF Model Unavailable: ${dcfValuation?.error || 'Insufficient fundamental data for this stock.'}</p>`;
+        return;
+      }
+
+      const dcf = dcfValuation;
+      const assumptions = dcf.assumptions || {};
+      const isUndervalued = parseFloat(dcf.upside) > 0;
+      const color = isUndervalued ? '#00e676' : '#ff5252';
+      const fields = [
+        ['Sector', assumptions.sector],
+        ['Currency', assumptions.currency],
+        ['Risk-free rate', assumptions.risk_free],
+        ['Sector beta', assumptions.beta],
+        ['Yahoo beta (not used)', assumptions.yahoo_beta],
+        ['Equity risk premium', assumptions.erp],
+        ['Cost of equity', assumptions.cost_of_equity],
+        ['Cost of debt', assumptions.cost_of_debt],
+        ['WACC', assumptions.wacc],
+        ['Discount rate used', assumptions.discount_rate],
+        ['Stage-1 growth', assumptions.growth_high],
+        ['Terminal growth', assumptions.terminal_growth],
+        ['Tax rate', assumptions.tax],
+        ['Base FCF', assumptions.base_fcf],
+        ['Net cash', assumptions.net_cash],
+        ['Shares', assumptions.shares],
+        ['ROE', assumptions.roe],
+        ['Book value / share', assumptions.book_value],
+        ['Dividend / share', assumptions.dividend],
+        ['Justified P/B', assumptions.justified_pb],
+        ['Reverse DCF growth', assumptions.implied_growth],
+        ['Model value', assumptions.model_price],
+      ];
+      const assumptionHtml = fields
+        .filter(([, value]) => value !== undefined && value !== null && value !== '' && value !== 'n/a')
+        .map(([label, value]) => `<div class="metric"><span class="label">${label}</span><span class="val">${value}</span></div>`)
+        .join('');
+
+      const cross = dcf.cross_check || {};
+      const warningHtml = cross.warning
+        ? `<div class="dcf-warning">${cross.warning_text} Model ${dcf.currency} ${cross.model_price}. Sector multiples ${cross.multiples_price == null ? 'n/a' : dcf.currency + ' ' + cross.multiples_price}. Market ${dcf.currency} ${cross.market_price}. Blended range ${dcf.currency} ${cross.range_low}–${cross.range_high}.</div>`
+        : '';
+      const multipleBits = [];
+      if (cross.implied_pe != null) multipleBits.push(`Implied P/E ${cross.implied_pe}x vs sector ${cross.sector_pe}x`);
+      if (cross.implied_ev_ebitda != null) multipleBits.push(`Implied EV/EBITDA ${cross.implied_ev_ebitda}x vs sector ${cross.sector_ev_ebitda}x`);
+      const notes = [
+        assumptions.method,
+        assumptions.growth_path,
+        assumptions.terminal_growth_note,
+        assumptions.beta_note,
+        assumptions.wacc_note,
+        assumptions.cost_of_equity_note,
+        assumptions.cost_of_debt_note,
+        assumptions.scenarios ? `Scenarios: ${assumptions.scenarios}` : '',
+        dcf.reverse_dcf && dcf.reverse_dcf.note,
+        multipleBits.join('. '),
+        assumptions.fx_note,
+        assumptions.cash_note,
+        assumptions.fcf_note,
+      ].filter(Boolean).map(note => `<p>${note}</p>`).join('');
+
+      const field = dcf.football_field || [];
+      let fieldHtml = '';
+      if (field.length) {
+        const nums = field.flatMap(row => [row.low, row.high]).filter(n => typeof n === 'number');
+        const min = Math.min(...nums);
+        const max = Math.max(...nums);
+        const span = Math.max(max - min, 1);
+        const leftOf = v => ((v - min) / span) * 100;
+        const rows = field.map(row => {
+          const start = leftOf(Math.min(row.low, row.high));
+          const width = Math.max(leftOf(Math.max(row.low, row.high)) - start, 0.8);
+          const tone = row.label === 'Market' ? ' market' : (row.label === 'Blended range' ? ' warn' : '');
+          const text = row.low === row.high ? row.low : `${row.low}–${row.high}`;
+          return `<div class="field-row"><span>${row.label}</span><div class="field-track"><div class="field-bar${tone}" style="left:${start}%;width:${width}%"></div></div><span>${dcf.currency} ${text}</span></div>`;
+        }).join('');
+        fieldHtml = `<h3 class="dcf-subtitle">Valuation range</h3>${rows}`;
+      }
+
+      const sens = dcf.sensitivity || {};
+      const columns = sens.columns || [];
+      const sensRows = sens.rows || [];
+      const midCol = Math.floor(columns.length / 2);
+      const midRow = Math.floor(sensRows.length / 2);
+      let sensHtml = '';
+      if (columns.length && sensRows.length) {
+        const head = columns.map((col, i) => `<th${i === midCol ? ' class="base"' : ''}>g ${col}</th>`).join('');
+        const body = sensRows.map((row, r) => {
+          const cells = (row.values || []).map((value, c) => {
+            const mark = r === midRow && c === midCol ? ' class="base"' : '';
+            return `<td${mark}>${value}</td>`;
+          }).join('');
+          return `<tr><td>${row.discount}</td>${cells}</tr>`;
+        }).join('');
+        sensHtml = `
+          <h3 class="dcf-subtitle">Sensitivity (full model rerun, value per share)</h3>
+          <p class="dcf-notes">Rows are the discount rate. Columns are terminal growth. The highlighted cell is the base case. Each cell rebuilds the valuation.</p>
+          <div class="dcf-table-wrap">
+            <table class="dcf-table">
+              <thead><tr><th>Discount</th>${head}</tr></thead>
+              <tbody>${body}</tbody>
+            </table>
+          </div>`;
+      }
+
+      dcfContent.innerHTML = `
+        <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px;">
+            <div>
+                <p style="color:#888; font-size:13px; margin-bottom: 4px;">${dcf.headline || 'Intrinsic value'}</p>
+                <h3 style="font-size:32px; color: ${color};">${dcf.currency} ${dcf.target_price}</h3>
+            </div>
+            <div style="text-align: right;">
+                <p style="color:#888; font-size:13px; margin-bottom: 4px;">Upside / Downside</p>
+                <h3 style="font-size:24px; color: ${color};">${dcf.upside}</h3>
+                <p style="font-size:14px; font-weight: bold; color: ${color}; margin-top: 4px;">${dcf.verdict}</p>
+            </div>
+        </div>
+        ${warningHtml}
+        ${fieldHtml}
+        <h3 class="dcf-subtitle">Assumptions</h3>
+        <div class="metric-grid">${assumptionHtml}</div>
+        <div class="dcf-notes">${notes}</div>
+        ${sensHtml}
+      `;
     }
 
     function renderChart(chartData) {

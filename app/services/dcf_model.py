@@ -27,14 +27,29 @@ securities from client money. Corporate borrowings are still subtracted.
 Other financial companies, where that split is not visible, get no cash or
 debt bridge. Customer deposits are operating items, not surplus cash.
 
-Terminal growth does not exceed the risk-free rate. Beta, cost of debt and
-WACC are not clamped to a fixed band.
+Terminal growth does not exceed the risk-free rate. The discount rate uses a
+sector beta (relevered, bounded 0.6–1.6) and a WACC sanity band, not Yahoo's
+raw beta. Banks, insurers, and exchanges are valued with a dividend discount
+model and justified price-to-book instead of FCFF.
 """
 
 import yfinance as yf
 import numpy as np
 
 from app.services.symbols import normalize_symbol
+from app.services.valuation import (
+    STAGE1_MAX,
+    anchor_stage1_growth,
+    bound_discount_rate,
+    cross_check,
+    financial_prices,
+    implied_pb_growth,
+    match_sector,
+    multiples_price,
+    reverse_ddm_growth,
+    reverse_fcff_growth,
+    sector_beta,
+)
 
 # Near-term forecast caps. One-year Yahoo growth rates are not a five-year
 # forecast; the blend itself is also capped so a single spike cannot set
@@ -73,147 +88,214 @@ class DCFModel:
                 return {"error": fx_error}
 
             cs = _currency_symbol(quote_ccy)
-            financial = is_financial_company(info.get("sector"), info.get("industry"))
+            sector = match_sector(info.get("sector"), info.get("industry"))
+            financial = sector["model"] == "financial"
+            tax = p["tax"]
 
             hist = self._fcf_history(stock)
             interest_by_year = self._interest_by_year(stock)
-            tax = p["tax"]
-
             for row in hist:
                 interest = interest_by_year.get(row["year"])
                 firm_cash = to_fcff(row["fcf"], interest, tax, financial)
                 row["fcf"] = convert_to_quote(firm_cash, fin_ccy, quote_ccy, fx_rate)
-
             hist = [row for row in hist if row["fcf"] is not None]
             hist.sort(key=lambda row: row["year"])
-
             fcf, fcf_base, fcf_note, confidence = _choose_base_fcf(hist, info, fin_ccy, quote_ccy, fx_rate)
-            if not fcf_base or fcf_base <= 0:
-                return {"error": "No positive FCF"}
-
-            beta_raw = info.get("beta")
-            ke, beta, beta_note = cost_of_equity(p["rf"], beta_raw, p["erp"])
 
             bs_cash, sti, bs_debt = self._balance_sheet_cash_debt(stock)
             cfs_cash = self._cfs_end_cash(stock)
             info_cash = info.get("totalCash") or 0
             reported_debt = bs_debt if bs_debt is not None else info.get("totalDebt")
-            # Convert statement balances into the quote currency before the bridge.
             bridge = select_cash_bridge(
                 bs_cash=_fx(bs_cash, fin_ccy, quote_ccy, fx_rate),
                 bs_short_term_investments=_fx(sti, fin_ccy, quote_ccy, fx_rate),
                 cfs_end_cash=_fx(cfs_cash, fin_ccy, quote_ccy, fx_rate),
                 total_debt=_fx(reported_debt, fin_ccy, quote_ccy, fx_rate),
                 info_total_cash=_fx(info_cash, fin_ccy, quote_ccy, fx_rate),
-                is_financial=financial,
+                is_financial=financial or is_financial_company(info.get("sector"), info.get("industry")),
             )
 
-            latest_interest, interest_year = _latest_interest(interest_by_year)
-            # Cost of debt is a ratio, so currency cancels. Use unconverted figures.
-            kd, kd_note = cost_of_debt(latest_interest, reported_debt, p["rf"], interest_year)
             market_cap = price * shares
-            wacc, equity_weight, debt_weight = weighted_average_cost(
+            beta, beta_note = sector_beta(
+                sector["unlevered_beta"], bridge["debt"], market_cap, tax, financial, info.get("beta")
+            )
+            ke_raw, _, _ = cost_of_equity(p["rf"], beta, p["erp"])
+            ke, ke_bound_note = bound_discount_rate(ke_raw, p["rf"], "Cost of equity")
+
+            latest_interest, interest_year = _latest_interest(interest_by_year)
+            kd, kd_note = cost_of_debt(latest_interest, reported_debt, p["rf"], interest_year)
+            wacc_raw, equity_weight, debt_weight = weighted_average_cost(
                 ke, kd, bridge["debt"], market_cap, tax
             )
+            wacc, wacc_note = bound_discount_rate(wacc_raw, p["rf"], "WACC")
+
+            cagr = self._revenue_cagr(stock)
+            consensus = self._consensus_growth(stock)
+            g_high, growth_note = anchor_stage1_growth(cagr, consensus, sector["default_growth"])
+
+            book = info.get("bookValue")
+            roe = info.get("returnOnEquity")
+            dividend = info.get("dividendRate") or 0
+            valuation = None
+            pb_price = ddm_price = None
+            pb_multiple = None
 
             if financial:
                 discount = ke
                 discount_name = "Cost of equity"
+                tg, tg_note = choose_terminal_growth(p["tg"], p["rf"], discount)
+                model_price, pb_price, ddm_price, pb_multiple = financial_prices(
+                    book, roe, dividend, g_high, tg, discount
+                )
+                if not model_price:
+                    return {"error": "No dividend or book value for a financials valuation"}
                 method = (
-                    "FCFE discounted at the cost of equity. "
-                    "Interest is an operating cost for this financial company, so it is not added back and WACC is not used."
+                    f"{sector['label']}: dividend discount model and justified P/B "
+                    "(ROE − g) / (Ke − g). FCFF is not used for banks, insurers, or exchanges."
                 )
                 kd_display = "n/a (operating item; not used)"
-                wacc_display = "n/a (not used)"
+                wacc_display = _pct(wacc, 2) + " (not used)"
                 kd_detail = (
-                    "Not used. Interest is an operating cost for this financial company, "
-                    "and the cash flow is discounted at the cost of equity."
+                    "Not used. Interest is an operating cost for this financial company. "
+                    "The value is a dividend discount and a justified price-to-book at the cost of equity."
+                )
+                sens = _financial_sensitivity(
+                    book, roe, dividend, g_high, tg, discount, p["rf"]
                 )
             else:
+                if not fcf_base or fcf_base <= 0:
+                    return {"error": "No positive FCF"}
                 discount = wacc
                 discount_name = "WACC"
+                tg, tg_note = choose_terminal_growth(p["tg"], p["rf"], discount)
+                valuation = project_equity_value(
+                    fcf_base, g_high, tg, discount, bridge["cash"], bridge["debt"], shares
+                )
+                if valuation is None or valuation["target_price"] <= 0:
+                    return {"error": "Negative DCF value"}
+                model_price = valuation["target_price"]
                 method = "FCFF discounted at WACC. Equity value = enterprise value + cash − debt."
                 kd_display = _pct(kd, 2)
                 wacc_display = _pct(wacc, 2)
                 kd_detail = kd_note
-
-            g_high, growth_note, signals = self._near_term_growth(stock, info, hist, market_cap)
-            tg, tg_note = choose_terminal_growth(p["tg"], p["rf"], discount)
-            spread = discount - tg
-            if spread < 0.03:
-                tg_note += (
-                    f" The gap between the discount rate and terminal growth is only {spread * 100:.1f} "
-                    "percentage points, so the terminal value is very sensitive to both. See the sensitivity table."
+                sens = sensitivity_table(
+                    fcf_base, g_high, tg, discount, bridge["cash"], bridge["debt"], shares
                 )
 
-            valuation = project_equity_value(
-                fcf_base, g_high, tg, discount, bridge["cash"], bridge["debt"], shares
+            ebitda = info.get("ebitda")
+            if ebitda:
+                ebitda = convert_to_quote(ebitda, fin_ccy, quote_ccy, fx_rate)
+            mult_price, pe_price, ev_price = multiples_price(
+                info.get("trailingEps"),
+                None if financial else ebitda,
+                bridge["cash"],
+                bridge["debt"],
+                shares,
+                sector["pe"],
+                sector["ev_ebitda"],
             )
-            if valuation is None or valuation["target_price"] <= 0:
-                return {"error": "Negative DCF value"}
-
-            target = valuation["target_price"]
+            check = cross_check(model_price, mult_price, price)
+            target = check["blended"] if check["warning"] else model_price
             upside = ((target - price) / price) * 100
             verdict = _verdict(upside)
-            sens = sensitivity_table(
-                fcf_base, g_high, tg, discount, bridge["cash"], bridge["debt"], shares
+
+            bear, bull = _scenarios(
+                financial, fcf_base, g_high, tg, discount, bridge, shares,
+                book, roe, dividend, p["rf"],
             )
+            if financial:
+                implied = reverse_ddm_growth(price, dividend, tg, discount)
+                if implied is None:
+                    implied = implied_pb_growth(price, book, roe, discount)
+            else:
+                implied = reverse_fcff_growth(
+                    price, fcf_base, tg, discount, bridge["cash"], bridge["debt"], shares, project_equity_value
+                )
+            if implied is None:
+                reverse_note = "The current price implies stage-1 growth outside −5% to 25% under these assumptions."
+                reverse_text = "outside −5% to 25%"
+            else:
+                reverse_text = _pct(implied)
+                reverse_note = f"The current price implies stage-1 growth of about {_pct(implied)}."
+
+            net_income = None
+            eps = info.get("trailingEps")
+            if eps and shares:
+                net_income = eps * shares
+            implied_pe = (model_price * shares / net_income) if net_income else None
+            implied_ebitda = None
+            if ebitda and not financial:
+                ev_model = model_price * shares - bridge["net_cash"]
+                if ev_model > 0:
+                    implied_ebitda = ev_model / ebitda
 
             growth_path = (
                 f"Years 1–5 at {_pct(g_high)}; years 6–10 fade in a straight line to terminal {_pct(tg)}. "
                 f"{growth_note}"
             )
             net_cash = bridge["net_cash"]
+            share_text = f"{shares / 1e6:,.1f}M" if shares >= 1e6 else f"{shares:,.0f}"
             assumptions = {
                 "method": method,
+                "sector": sector["label"],
                 "risk_free": _pct(p["rf"]),
                 "beta": f"{beta:.2f}",
                 "beta_note": beta_note,
+                "yahoo_beta": f"{float(info.get('beta')):.2f}" if info.get("beta") is not None else "n/a",
                 "erp": _pct(p["erp"]),
                 "cost_of_equity": _pct(ke, 2),
+                "cost_of_equity_note": ke_bound_note,
                 "cost_of_debt": kd_display,
                 "cost_of_debt_note": kd_detail,
                 "wacc": wacc_display,
+                "wacc_note": wacc_note,
                 "discount_rate": f"{_pct(discount, 2)} {discount_name}",
                 "growth_path": growth_path,
                 "growth_high": _pct(g_high),
                 "terminal_growth": _pct(tg),
                 "terminal_growth_note": tg_note,
-                "base_fcf": _money(cs, fcf_base),
+                "base_fcf": _money(cs, fcf_base) if fcf_base else "n/a",
                 "net_cash": _money(cs, net_cash),
-                "shares": f"{shares / 1e6:,.1f}M" if shares >= 1e6 else f"{shares:,.0f}",
+                "shares": share_text,
                 "currency": quote_ccy,
                 "fx_note": fx_note or "",
-                "cash_note": bridge["note"],
-                "fcf_note": fcf_note,
+                "cash_note": bridge["note"] if not financial else "Book value already includes corporate cash, so it is not added again.",
+                "fcf_note": fcf_note if not financial else "",
                 "tax": _pct(tax),
                 "years": 10,
+                "model_price": f"{cs}{model_price:,.2f}",
+                "roe": _pct(roe) if roe is not None else "n/a",
+                "book_value": f"{cs}{book:,.2f}" if book else "n/a",
+                "dividend": f"{cs}{dividend:,.2f}" if dividend else "n/a",
+                "justified_pb": f"{pb_multiple:.2f}x" if pb_multiple else "n/a",
+                "implied_growth": reverse_text,
+                "scenarios": f"Bear {cs}{bear:,.2f} / Base {cs}{model_price:,.2f} / Bull {cs}{bull:,.2f}" if bear and bull else "",
             }
+
+            football = _football_field(bear, model_price, bull, mult_price, check, price)
+            if pb_price:
+                football.insert(1, {"label": "Justified P/B", "low": round(pb_price, 2), "high": round(pb_price, 2)})
+            if ddm_price:
+                football.insert(2 if pb_price else 1, {"label": "Dividend discount", "low": round(ddm_price, 2), "high": round(ddm_price, 2)})
+            components = _components(cs, valuation, bridge, net_cash, share_text)
 
             return {
                 "current_price": round(price, 2),
                 "target_price": round(target, 2),
+                "model_price": round(model_price, 2),
                 "upside": f"{upside:+.1f}%",
                 "verdict": verdict,
                 "currency": cs,
                 "currency_code": quote_ccy,
                 "ticker": ticker,
-                "growth_analysis": {
-                    "blended": _pct(g_high),
-                    "signals": [
-                        {"signal": name, "value": _pct(value), "weight": weight}
-                        for name, value, weight in signals
-                    ],
-                },
+                "headline": "Blended value" if check["warning"] else "Intrinsic value",
+                "growth_analysis": {"blended": _pct(g_high), "signals": []},
                 "fcf_history": {
                     "current": _money(cs, fcf) if fcf is not None else "n/a",
-                    "base_used": _money(cs, fcf_base),
+                    "base_used": _money(cs, fcf_base) if fcf_base else "n/a",
                     "note": fcf_note,
                     "confidence": confidence,
-                    "data": [
-                        {"year": row.get("year", "?"), "fcf": _money(cs, row["fcf"])}
-                        for row in hist
-                    ],
+                    "data": [{"year": row.get("year", "?"), "fcf": _money(cs, row["fcf"])} for row in hist],
                 },
                 "wacc_detail": {
                     "wacc": wacc_display,
@@ -227,33 +309,35 @@ class DCFModel:
                     "discount_rate": _pct(discount, 2),
                     "discount_rate_name": discount_name,
                 },
-                "projections": [
-                    {
-                        "year": row["year"],
-                        "fcf": round(row["fcf"]),
-                        "growth": round(row["growth"] * 100, 1),
-                        "pv": round(row["pv"]),
-                    }
-                    for row in (valuation["projections"][:5] + [valuation["projections"][-1]])
-                ],
-                "components": {
-                    "pv_fcf": _money(cs, valuation["pv_explicit"]),
-                    "terminal_value": _money(cs, valuation["terminal_value"]),
-                    "pv_terminal": _money(cs, valuation["pv_terminal"]),
-                    "enterprise_value": _money(cs, valuation["enterprise_value"]),
-                    "cash": _money(cs, bridge["cash"]),
-                    "debt": _money(cs, bridge["debt"]),
-                    "equity_value": _money(cs, valuation["equity_value"]),
-                    "shares": assumptions["shares"],
-                    "net_cash": _money(cs, net_cash),
-                    "terminal_pct": (
-                        f"{valuation['pv_terminal'] / valuation['enterprise_value'] * 100:.0f}%"
-                        if valuation["enterprise_value"] > 0
-                        else "N/A"
-                    ),
-                },
+                "projections": _projection_rows(valuation),
+                "components": components,
                 "assumptions": assumptions,
                 "sensitivity": sens,
+                "scenarios": {
+                    "bear": round(bear, 2) if bear else None,
+                    "base": round(model_price, 2),
+                    "bull": round(bull, 2) if bull else None,
+                },
+                "reverse_dcf": {"implied_growth": reverse_text, "note": reverse_note},
+                "cross_check": {
+                    "model_price": round(model_price, 2),
+                    "multiples_price": round(mult_price, 2) if mult_price else None,
+                    "pe_price": round(pe_price, 2) if pe_price else None,
+                    "ev_ebitda_price": round(ev_price, 2) if ev_price else None,
+                    "pb_price": round(pb_price, 2) if pb_price else None,
+                    "ddm_price": round(ddm_price, 2) if ddm_price else None,
+                    "market_price": round(price, 2),
+                    "implied_pe": round(implied_pe, 1) if implied_pe else None,
+                    "sector_pe": sector["pe"],
+                    "implied_ev_ebitda": round(implied_ebitda, 1) if implied_ebitda else None,
+                    "sector_ev_ebitda": sector["ev_ebitda"],
+                    "warning": check["warning"],
+                    "warning_text": check["warning_text"],
+                    "blended": round(check["blended"], 2) if check["blended"] else None,
+                    "range_low": round(check["low"], 2) if check["low"] else None,
+                    "range_high": round(check["high"], 2) if check["high"] else None,
+                },
+                "football_field": football,
             }
         except Exception as e:
             return {"error": f"DCF failed: {str(e)}"}
@@ -384,6 +468,24 @@ class DCFModel:
         )
         return capped, note, signals
 
+    def _consensus_growth(self, stock):
+        """Next-year analyst growth, preferring revenue estimates over earnings."""
+        for loader in (lambda: stock.revenue_estimate, lambda: stock.earnings_estimate):
+            frame = _safe_frame(loader)
+            if frame is None or "growth" not in getattr(frame, "columns", []):
+                continue
+            for key in ("+1y", "0y"):
+                if key not in frame.index:
+                    continue
+                value = frame.loc[key, "growth"]
+                if _missing(value):
+                    continue
+                try:
+                    return float(value)
+                except (TypeError, ValueError):
+                    continue
+        return None
+
     def _revenue_cagr(self, stock):
         fin = _safe_frame(lambda: stock.financials)
         if fin is None:
@@ -462,6 +564,115 @@ def to_fcff(fcf, interest_expense, tax_rate, financial):
         return float(fcf)
     tax = 0.0 if tax_rate is None else min(max(float(tax_rate), 0.0), 0.5)
     return float(fcf) + float(interest_expense) * (1 - tax)
+
+
+def _scenarios(
+    financial, fcf_base, g_high, tg, discount, bridge, shares, book, roe, dividend, risk_free
+):
+    def price_for(growth, disc, terminal):
+        terminal = min(float(terminal), float(risk_free), disc - 0.015)
+        terminal = max(0.0, terminal)
+        if disc <= terminal:
+            return None
+        if financial:
+            value, _, _, _ = financial_prices(book, roe, dividend, growth, terminal, disc)
+            return value
+        if not fcf_base:
+            return None
+        result = project_equity_value(
+            fcf_base, growth, terminal, disc, bridge["cash"], bridge["debt"], shares
+        )
+        return result["target_price"] if result else None
+
+    bear_disc, _ = bound_discount_rate(discount + 0.0075, risk_free, "Discount")
+    bull_disc, _ = bound_discount_rate(max(discount - 0.0075, 0.01), risk_free, "Discount")
+    bear = price_for(max(0.0, g_high - 0.02), bear_disc, tg - 0.005)
+    bull = price_for(min(STAGE1_MAX, g_high + 0.02), bull_disc, tg + 0.005)
+    return bear, bull
+
+
+def _financial_sensitivity(book, roe, dividend, g_high, tg, discount, risk_free):
+    columns = [_pct(tg + shift) for shift in (-0.01, -0.005, 0.0, 0.005, 0.01)]
+    rows = []
+    for rate_shift in (-0.02, -0.01, 0.0, 0.01, 0.02):
+        rate = discount + rate_shift
+        values = []
+        for growth_shift in (-0.01, -0.005, 0.0, 0.005, 0.01):
+            terminal = tg + growth_shift
+            if rate <= terminal + 0.005:
+                values.append("N/A")
+                continue
+            value, _, _, _ = financial_prices(book, roe, dividend, g_high, terminal, rate)
+            values.append(round(value, 2) if value and value > 0 else "N/A")
+        rows.append({"discount": _pct(rate, 1), "values": values})
+    return {"columns": columns, "rows": rows}
+
+
+def _football_field(bear, base, bull, multiples, check, market):
+    rows = []
+    if bear and bull:
+        rows.append({
+            "label": "Bear–bull",
+            "low": round(min(bear, bull), 2),
+            "high": round(max(bear, bull), 2),
+        })
+    rows.append({"label": "Base model", "low": round(base, 2), "high": round(base, 2)})
+    if multiples:
+        rows.append({"label": "Sector multiples", "low": round(multiples, 2), "high": round(multiples, 2)})
+    if check["warning"]:
+        rows.append({
+            "label": "Blended range",
+            "low": round(check["low"], 2),
+            "high": round(check["high"], 2),
+        })
+    rows.append({"label": "Market", "low": round(market, 2), "high": round(market, 2)})
+    return rows
+
+
+def _projection_rows(valuation):
+    if not valuation:
+        return []
+    rows = valuation["projections"][:5] + [valuation["projections"][-1]]
+    return [
+        {
+            "year": row["year"],
+            "fcf": round(row["fcf"]),
+            "growth": round(row["growth"] * 100, 1),
+            "pv": round(row["pv"]),
+        }
+        for row in rows
+    ]
+
+
+def _components(cs, valuation, bridge, net_cash, share_text):
+    if not valuation:
+        return {
+            "pv_fcf": "n/a",
+            "terminal_value": "n/a",
+            "pv_terminal": "n/a",
+            "enterprise_value": "n/a",
+            "cash": _money(cs, bridge["cash"]),
+            "debt": _money(cs, bridge["debt"]),
+            "equity_value": "n/a",
+            "shares": share_text,
+            "net_cash": _money(cs, net_cash),
+            "terminal_pct": "n/a",
+        }
+    enterprise = valuation["enterprise_value"]
+    return {
+        "pv_fcf": _money(cs, valuation["pv_explicit"]),
+        "terminal_value": _money(cs, valuation["terminal_value"]),
+        "pv_terminal": _money(cs, valuation["pv_terminal"]),
+        "enterprise_value": _money(cs, enterprise),
+        "cash": _money(cs, bridge["cash"]),
+        "debt": _money(cs, bridge["debt"]),
+        "equity_value": _money(cs, valuation["equity_value"]),
+        "shares": share_text,
+        "net_cash": _money(cs, net_cash),
+        "terminal_pct": (
+            f"{valuation['pv_terminal'] / enterprise * 100:.0f}%" if enterprise > 0 else "N/A"
+        ),
+    }
 
 
 def cost_of_equity(risk_free, beta, erp):

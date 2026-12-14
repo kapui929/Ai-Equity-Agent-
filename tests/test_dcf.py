@@ -14,6 +14,18 @@ from app.services.dcf_model import (
     to_fcff,
     weighted_average_cost,
 )
+from app.services.valuation import (
+    anchor_stage1_growth,
+    bound_discount_rate,
+    cross_check,
+    financial_prices,
+    implied_pb_growth,
+    justified_price_to_book,
+    match_sector,
+    reverse_fcff_growth,
+    sector_beta,
+    two_stage_ddm,
+)
 from app.services.symbols import normalize_symbol
 
 
@@ -113,13 +125,17 @@ class DcfMathTests(unittest.TestCase):
         tg, _ = choose_terminal_growth(0.040, 0.050, 0.040)
         self.assertLessEqual(tg, 0.040 - 0.015)
 
-    def test_low_beta_is_not_floored_and_wacc_is_not_clamped(self):
+    def test_capm_math_is_separate_from_the_sector_bound(self):
+        # The raw CAPM identity is unchanged. The published discount rate
+        # uses a sector beta and a sanity band on top of it.
         ke, beta, _ = cost_of_equity(0.028, 0.431, 0.065)
         self.assertAlmostEqual(beta, 0.431)
         self.assertAlmostEqual(ke, 0.028 + 0.431 * 0.065)
-        wacc, _, _ = weighted_average_cost(0.04, 0.03, 0, 100, 0.21)
-        self.assertAlmostEqual(wacc, 0.04)
-        self.assertLess(wacc, 0.06)
+        raw_wacc, _, _ = weighted_average_cost(0.04, 0.03, 0, 100, 0.21)
+        self.assertAlmostEqual(raw_wacc, 0.04)
+        bounded, _ = bound_discount_rate(raw_wacc, 0.028)
+        self.assertGreaterEqual(bounded, 0.06)
+        self.assertLessEqual(bounded, 0.12)
 
     def test_fcff_adds_back_after_tax_interest_only_for_operating_companies(self):
         self.assertAlmostEqual(to_fcff(100, 10, 0.20, financial=False), 108)
@@ -180,6 +196,90 @@ class DcfMathTests(unittest.TestCase):
         self.assertEqual(assumption_params("US", "HKD")["rf"], 0.028)
         self.assertEqual(assumption_params("HK", "HKD")["rf"], 0.028)
         self.assertEqual(assumption_params("CRYPTO", "USD")["erp"], 0.150)
+
+
+class SectorAnchorTests(unittest.TestCase):
+    def test_exchange_uses_the_financials_model(self):
+        sector = match_sector("Financial Services", "Financial Data & Stock Exchanges")
+        self.assertEqual(sector["model"], "financial")
+        self.assertEqual(sector["key"], "exchange")
+
+    def test_operating_companies_stay_on_fcff(self):
+        self.assertEqual(match_sector("Technology", "Consumer Electronics")["model"], "fcff")
+        self.assertEqual(match_sector("Communication Services", "Internet Content & Information")["model"], "fcff")
+        self.assertEqual(match_sector("Consumer Cyclical", "Internet Retail")["key"], "internet_retail")
+        self.assertEqual(match_sector("Technology", "Semiconductors")["key"], "semiconductor")
+
+    def test_sector_beta_is_relevered_and_bounded(self):
+        ungeared, _ = sector_beta(1.0, debt=0, market_cap=100, tax=0.2, financial=False, yahoo_beta=0.4)
+        self.assertAlmostEqual(ungeared, 1.0)
+        tiny, _ = sector_beta(0.2, debt=0, market_cap=100, tax=0.2, financial=False)
+        self.assertAlmostEqual(tiny, 0.6)
+        huge, _ = sector_beta(2.5, debt=0, market_cap=100, tax=0.2, financial=False)
+        self.assertAlmostEqual(huge, 1.6)
+        relevered, _ = sector_beta(1.0, debt=50, market_cap=100, tax=0.2, financial=False)
+        self.assertAlmostEqual(relevered, 1.0 * (1 + 0.8 * 0.5))
+
+    def test_financials_are_not_relevered_on_deposits(self):
+        beta, note = sector_beta(0.9, debt=5_000, market_cap=100, tax=0.2, financial=True, yahoo_beta=0.43)
+        self.assertAlmostEqual(beta, 0.9)
+        self.assertIn("not relevered", note.lower())
+
+    def test_wacc_sanity_band(self):
+        floored, _ = bound_discount_rate(0.04, 0.028)
+        self.assertAlmostEqual(floored, 0.06)
+        capped, _ = bound_discount_rate(0.20, 0.043)
+        self.assertLessEqual(capped, 0.12)
+        self.assertGreaterEqual(capped, 0.06)
+
+    def test_stage1_growth_is_clipped(self):
+        hot, _ = anchor_stage1_growth(0.40, 0.50, 0.08)
+        self.assertAlmostEqual(hot, 0.12)
+        quiet, _ = anchor_stage1_growth(None, None, 0.04)
+        self.assertAlmostEqual(quiet, 0.04)
+        self.assertGreaterEqual(anchor_stage1_growth(-0.20, -0.10, 0.01)[0], 0.0)
+
+    def test_justified_price_to_book(self):
+        # HKEX-like: book 46, ROE 36%, Ke 9%, g 2.8%.
+        price, multiple = justified_price_to_book(46, 0.36, 0.09, 0.028)
+        self.assertAlmostEqual(multiple, (0.36 - 0.028) / (0.09 - 0.028))
+        self.assertAlmostEqual(price, 46 * multiple)
+        at_cost, multiple_one = justified_price_to_book(46, 0.10, 0.10, 0.02)
+        self.assertAlmostEqual(multiple_one, 1.0)
+        self.assertAlmostEqual(at_cost, 46)
+
+    def test_zero_growth_ddm_is_a_perpetuity(self):
+        # A flat HK$10 dividend discounted at 10% is worth HK$100.
+        value = two_stage_ddm(10, 0.0, 0.0, 0.10)
+        self.assertAlmostEqual(value, 100, places=6)
+
+    def test_financials_average_ddm_and_price_to_book(self):
+        value, pb_price, ddm_price, _ = financial_prices(46, 0.36, 14.86, 0.04, 0.028, 0.09)
+        self.assertIsNotNone(pb_price)
+        self.assertIsNotNone(ddm_price)
+        self.assertAlmostEqual(value, (pb_price + ddm_price) / 2)
+
+    def test_large_gap_blends_model_and_multiples(self):
+        quiet = cross_check(110, 100, 105)
+        self.assertFalse(quiet["warning"])
+        self.assertAlmostEqual(quiet["blended"], 110)
+        loud = cross_check(200, 100, 90)
+        self.assertTrue(loud["warning"])
+        self.assertAlmostEqual(loud["blended"], 150)
+        self.assertAlmostEqual(loud["low"], 100)
+        self.assertAlmostEqual(loud["high"], 200)
+
+    def test_reverse_dcf_recovers_the_growth_that_was_used(self):
+        built = project_equity_value(100, 0.05, 0.02, 0.08, 0, 0, 1)
+        implied = reverse_fcff_growth(
+            built["target_price"], 100, 0.02, 0.08, 0, 0, 1, project_equity_value
+        )
+        self.assertAlmostEqual(implied, 0.05, places=3)
+
+    def test_price_to_book_implied_growth_round_trips(self):
+        price, _ = justified_price_to_book(46, 0.36, 0.09, 0.028)
+        implied = implied_pb_growth(price, 46, 0.36, 0.09)
+        self.assertAlmostEqual(implied, 0.028, places=4)
 
 
 if __name__ == "__main__":
